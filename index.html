@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interactive Particle System | Im So Sorry Biyuu</title>
+    <link rel="stylesheet" href="style.css">
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #050505;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        canvas {
+            display: block;
+        }
+        #ui-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 10;
+        }
+        #overlay {
+            background: rgba(0, 0, 0, 0.85);
+            padding: 40px;
+            border-radius: 16px;
+            text-align: center;
+            pointer-events: auto;
+            border: 1px solid #333;
+            box-shadow: 0 10px 30px rgba(0,255,255,0.1);
+        }
+        h1 { margin-top: 0; color: #fff; font-weight: 300; }
+        p { color: #aaa; margin-bottom: 30px; }
+        button {
+            background: #00eeff;
+            color: #000;
+            border: none;
+            padding: 15px 30px;
+            font-size: 16px;
+            font-weight: bold;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+        button:hover { background: #fff; transform: scale(1.05); }
+        #status { color: #00ccff; margin-top: 15px; font-size: 14px; display: none; }
+        #webcam-feed { position: absolute; bottom: 20px; left: 20px; width: 160px; height: 120px; border-radius: 8px; border: 1px solid #333; transform: scaleX(-1); object-fit: cover; display: none;}
+        #fullscreen-btn {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            pointer-events: auto;
+            background: rgba(255,255,255,0.1);
+            color: white;
+            border: 1px solid rgba(255,255,255,0.3);
+        }
+        #fullscreen-btn:hover { background: rgba(255,255,255,0.3); }
+    </style>
+    
+    <!-- MediaPipe AI Libraries for Hand Tracking -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <!-- Import Map for Three.js & UI -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+                "lil-gui": "https://unpkg.com/lil-gui@0.19.1/dist/lil-gui.esm.min.js"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <video id="webcam-feed" autoplay playsinline></video>
+    
+    <div id="ui-container">
+        <div id="overlay">
+            <h1>Particle System</h1>
+            <p>Use your webcam to control particles with two hands.<br>Pinch and expand to scale and diffuse.</p>
+            <button id="start-btn">Allow Camera & Start</button>
+            <div id="status">Loading AI Model...</div>
+        </div>
+    </div>
+
+    <button id="fullscreen-btn">Toggle Fullscreen</button>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import GUI from 'lil-gui';
+
+        // --- GLOBAL VARIABLES ---
+        const PARTICLE_COUNT = 25000;
+        let scene, camera, renderer, particles, material;
+        let targetScale = 1.0, targetDiffusion = 0.0;
+        let currentScale = 1.0, currentDiffusion = 0.0;
+        
+        const params = {
+            shape: 'Biyuu Text',
+            color: '#00ffff',
+            particleSize: 4.0,
+            autoRotate: true
+        };
+
+        // --- SHAPE GENERATORS ---
+        function getSphere() {
+            const arr = new Float32Array(PARTICLE_COUNT * 3);
+            for(let i=0; i<PARTICLE_COUNT; i++) {
+                const u = Math.random();
+                const v = Math.random();
+                const theta = u * 2.0 * Math.PI;
+                const phi = Math.acos(2.0 * v - 1.0);
+                const r = 3.0;
+                arr[i*3] = r * Math.sin(phi) * Math.cos(theta);
+                arr[i*3+1] = r * Math.sin(phi) * Math.sin(theta);
+                arr[i*3+2] = r * Math.cos(phi);
+            }
+            return arr;
+        }
+
+        function getCube() {
+            const arr = new Float32Array(PARTICLE_COUNT * 3);
+            for(let i=0; i<PARTICLE_COUNT; i++) {
+                arr[i*3] = (Math.random() - 0.5) * 5.0;
+                arr[i*3+1] = (Math.random() - 0.5) * 5.0;
+                arr[i*3+2] = (Math.random() - 0.5) * 5.0;
+            }
+            return arr;
+        }
+
+        function getTorus() {
+            const arr = new Float32Array(PARTICLE_COUNT * 3);
+            for(let i=0; i<PARTICLE_COUNT; i++) {
+                const u = Math.random() * Math.PI * 2;
+                const v = Math.random() * Math.PI * 2;
+                const R = 3.0, r = 1.0;
+                arr[i*3] = (R + r * Math.cos(v)) * Math.cos(u);
+                arr[i*3+1] = (R + r * Math.cos(v)) * Math.sin(u);
+                arr[i*3+2] = r * Math.sin(v);
+            }
+            return arr;
+        }
+
+        function getBiyuuText() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 1000; canvas.height = 400;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#000'; ctx.fillRect(0,0,1000,400);
+            ctx.fillStyle = '#fff';
+            ctx.textAlign = 'center';
+            
+            ctx.font = 'bold 80px sans-serif';
+            ctx.fillText("IM SO SORRY", 500, 160);
+            
+            ctx.font = 'bold 120px sans-serif';
+            ctx.fillText("BIYUU <3", 500, 300);
+
+            const data = ctx.getImageData(0,0,1000,400).data;
+            const points = [];
+            for(let y=0; y<400; y+=2) {
+                for(let x=0; x<1000; x+=2) {
+                    if(data[(y*1000+x)*4] > 128) { // If pixel is white
+                        points.push({
+                            x: (x - 500) * 0.015,
+                            y: -(y - 200) * 0.015,
+                            z: (Math.random() - 0.5) * 0.5
+                        });
+                    }
+                }
+            }
+
+            const arr = new Float32Array(PARTICLE_COUNT * 3);
+            for(let i=0; i<PARTICLE_COUNT; i++) {
+                const pt = points[i % points.length]; // Wrap around if not enough points
+                arr[i*3] = pt.x;
+                arr[i*3+1] = pt.y;
+                arr[i*3+2] = pt.z;
+            }
+            return arr;
+        }
+
+        const shapes = {
+            'Sphere': getSphere,
+            'Cube': getCube,
+            'Torus': getTorus,
+            'Biyuu Text': getBiyuuText
+        };
+
+        // --- THREE.JS SETUP ---
+        function initThreeJS() {
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x050505, 0.03);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.z = 10;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            document.body.appendChild(renderer.domElement);
+
+            const controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.autoRotate = params.autoRotate;
+
+            // Geometry setup
+            const geometry = new THREE.BufferGeometry();
+            const initialShape = shapes[params.shape]();
+            
+            geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(initialShape), 3));
+            geometry.setAttribute('targetPosition', new THREE.BufferAttribute(new Float32Array(initialShape), 3));
+            
+            // Generate random directions for diffusion
+            const randomness = new Float32Array(PARTICLE_COUNT * 3);
+            for(let i=0; i<PARTICLE_COUNT * 3; i+=3) {
+                randomness[i] = (Math.random() - 0.5) * 10.0;
+                randomness[i+1] = (Math.random() - 0.5) * 10.0;
+                randomness[i+2] = (Math.random() - 0.5) * 10.0;
+            }
+            geometry.setAttribute('randomness', new THREE.BufferAttribute(randomness, 3));
+
+            // Custom Shader Material
+            material = new THREE.ShaderMaterial({
+                uniforms: {
+                    uColor: { value: new THREE.Color(params.color) },
+                    uTransition: { value: 1.0 },
+                    uScale: { value: 1.0 },
+                    uDiffusion: { value: 0.0 },
+                    uSize: { value: params.particleSize }
+                },
+                vertexShader: `
+                    uniform float uTransition;
+                    uniform float uScale;
+                    uniform float uDiffusion;
+                    uniform float uSize;
+
+                    attribute vec3 targetPosition;
+                    attribute vec3 randomness;
+
+                    varying float vAlpha;
+
+                    void main() {
+                        // Smooth morphing between shapes
+                        vec3 pos = mix(position, targetPosition, uTransition);
+
+                        // Gesture controlled explosion / scatter
+                        pos += randomness * uDiffusion;
+
+                        // Gesture controlled scale
+                        pos *= uScale;
+
+                        vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+                        gl_PointSize = uSize * (10.0 / -mvPosition.z);
+                        gl_Position = projectionMatrix * mvPosition;
+
+                        // Fade slightly as they diffuse
+                        vAlpha = clamp(1.0 - (uDiffusion * 0.15), 0.2, 1.0);
+                    }
+                `,
+                fragmentShader: `
+                    uniform vec3 uColor;
+                    varying float vAlpha;
+
+                    void main() {
+                        // Create a soft glowing circle particle
+                        float dist = length(gl_PointCoord - vec2(0.5));
+                        if(dist > 0.5) discard;
+                        
+                        float alpha = smoothstep(0.5, 0.1, dist) * vAlpha;
+                        gl_FragColor = vec4(uColor, alpha);
+                    }
+                `,
+                transparent: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+
+            // Setup UI (lil-gui)
+            const gui = new GUI({ title: 'Particle Controls' });
+            
+            gui.add(params, 'shape', Object.keys(shapes)).name('Particle Form').onChange(shapeName => {
+                const newPositions = shapes[shapeName]();
+                
+                // Set current target to position to prepare for new morph
+                geometry.attributes.position.array.set(geometry.attributes.targetPosition.array);
+                geometry.attributes.position.needsUpdate = true;
+                
+                // Set new target
+                geometry.attributes.targetPosition.array.set(newPositions);
+                geometry.attributes.targetPosition.needsUpdate = true;
+                
+                // Restart transition animation
+                material.uniforms.uTransition.value = 0.0;
+            });
+
+            gui.addColor(params, 'color').name('Glow Color').onChange(c => {
+                material.uniforms.uColor.value.set(c);
+            });
+
+            gui.add(params, 'particleSize', 1, 10).name('Particle Size').onChange(s => {
+                material.uniforms.uSize.value = s;
+            });
+
+            gui.add(params, 'autoRotate').name('Auto Rotate').onChange(val => {
+                controls.autoRotate = val;
+            });
+
+            // Animation Loop
+            const clock = new THREE.Clock();
+            function animate() {
+                requestAnimationFrame(animate);
+                
+                // Smoothly update shape transition uniform
+                if (material.uniforms.uTransition.value < 1.0) {
+                    material.uniforms.uTransition.value += 0.015;
+                }
+
+                // Smoothly lerp scale and diffusion towards gesture target values
+                currentScale += (targetScale - currentScale) * 0.1;
+                currentDiffusion += (targetDiffusion - currentDiffusion) * 0.1;
+                
+                material.uniforms.uScale.value = currentScale;
+                material.uniforms.uDiffusion.value = currentDiffusion;
+
+                controls.update();
+                renderer.render(scene, camera);
+            }
+            animate();
+
+            // Resize Event
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+        }
+
+        // --- MEDIAPIPE GESTURE CONTROL ---
+        function onHandResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length === 2) {
+                // Get index finger tips of both hands
+                const index1 = results.multiHandLandmarks[1][8]; 
+                const index2 = results.multiHandLandmarks[1][8];
+                
+                // Calculate 3D distance between fingers
+                const dx = index1.x - index2.x;
+                const dy = index1.y - index2.y;
+                const dz = index1.z - index2.z;
+                const distance = Math.sqrt(dx*dx + dy*dy + dz*dz);
+
+                // Map distance to scale (1.0 to ~3.0) and diffusion (0.0 to ~4.0)
+                targetScale = 1.0 + (distance * 2.5);
+                targetDiffusion = (distance - 0.1) * 6.0;
+                if(targetDiffusion < 0) targetDiffusion = 0;
+            } else {
+                // Return to normal if hands aren't detected
+                targetScale = 1.0;
+                targetDiffusion = 1.5;
+            }
+        }
+
+        async function initAI() {
+            const videoElement = document.getElementById('webcam-feed');
+            const statusLabel = document.getElementById('status');
+            
+            statusLabel.style.display = 'block';
+            statusLabel.innerText = "Requesting Camera...";
+
+            const hands = new Hands({locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }});
+
+            hands.setOptions({
+                maxNumHands: 2,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.6,
+                minTrackingConfidence: 0.6
+            });
+
+            hands.onResults(onHandResults);
+
+            const cameraHelper = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({image: videoElement});
+                },
+                width: 640,
+                height: 480
+            });
+
+            statusLabel.innerText = "Loading AI Model...";
+            
+            await cameraHelper.start().then(() => {
+                // Hide overlay, show small webcam feed
+                document.getElementById('ui-container').style.display = 'none';
+                videoElement.style.display = 'block';
+            }).catch(err => {
+                statusLabel.innerText = "Error: Camera access denied or unavailable.";
+                statusLabel.style.color = "red";
+                console.error(err);
+            });
+        }
+
+        // --- BINDINGS ---
+        document.getElementById('start-btn').addEventListener('click', () => {
+            initThreeJS();
+            initAI();
+            document.getElementById('start-btn').style.display = 'none';
+        });
+
+        document.getElementById('fullscreen-btn').addEventListener('click', () => {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(err => console.log(err));
+            } else {
+                document.exitFullscreen();
+            }
+        });
+
+    </script>
+</body>
+</html>
